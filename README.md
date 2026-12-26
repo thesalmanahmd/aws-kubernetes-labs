@@ -1,4 +1,4 @@
-# DevOps tasks: Terraform, CI/CD and Kubernetes
+![aws-kubernetes-labs](assets/banner.svg)
 
 Hands-on exercises covering AWS infrastructure, container delivery and Kubernetes operations.
 
