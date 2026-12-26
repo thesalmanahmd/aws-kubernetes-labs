@@ -1,0 +1,14 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
+
+# Secrets and keys
+.env
+*.pem
+
+# Script output
+k8s_troubleshoot_*/
+metrics_*.log

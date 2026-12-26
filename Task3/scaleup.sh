@@ -38,7 +38,7 @@ check_prerequisites() {
     if ! command -v bc &> /dev/null; then
         print_error "bc is not installed. Please install bc package."
         exit 1
-    }
+    fi
 }
 
 # Function to validate deployment
@@ -52,24 +52,54 @@ validate_deployment() {
     fi
 }
 
-# Function to get current CPU usage percentage
-get_cpu_usage() {
-    local namespace=$1
-    local deployment=$2
-    
-    # Get CPU usage for all pods in deployment
-    local cpu_usage=$(kubectl top pods -n "$namespace" | grep "$deployment" | awk '{sum+=$2} END {print sum/NR}')
-    echo "${cpu_usage:-0}"
+# Convert Kubernetes quantities to a single unit: CPU to millicores, memory to KiB
+to_units() {
+    awk -v kind="$1" '{
+        n = $1; u = $1
+        sub(/[A-Za-z]+$/, "", n); sub(/^[0-9.]+/, "", u)
+        if (kind == "cpu") print (u == "m" ? n : n * 1000)
+        else if (u == "Ki") print n
+        else if (u == "Mi") print n * 1024
+        else if (u == "Gi") print n * 1048576
+        else if (u == "M") print n * 1000000 / 1024
+        else if (u == "G") print n * 1000000000 / 1024
+        else print n / 1024
+    }'
 }
 
-# Function to get current memory usage percentage
-get_memory_usage() {
+# Usage of a deployment as a percentage of what its pods request.
+# Prints nothing when metrics or resource requests are missing.
+get_usage_percent() {
     local namespace=$1
     local deployment=$2
-    
-    # Get memory usage for all pods in deployment
-    local memory_usage=$(kubectl top pods -n "$namespace" | grep "$deployment" | awk '{sum+=$3} END {print sum/NR}')
-    echo "${memory_usage:-0}"
+    local kind=$3
+    local column=2
+    [ "$kind" = "memory" ] && column=3
+
+    local selector
+    selector=$(kubectl get deployment "$deployment" -n "$namespace" \
+        -o go-template='{{range $k, $v := .spec.selector.matchLabels}}{{$k}}={{$v}},{{end}}')
+    selector=${selector%,}
+    [ -z "$selector" ] && return
+
+    local used requested pods
+    used=$(kubectl top pods -n "$namespace" -l "$selector" --no-headers 2>/dev/null \
+        | awk -v c="$column" '{print $c}' | to_units "$kind" | awk '{s += $1} END {print s + 0}')
+    pods=$(kubectl top pods -n "$namespace" -l "$selector" --no-headers 2>/dev/null | wc -l)
+    requested=$(kubectl get deployment "$deployment" -n "$namespace" \
+        -o jsonpath="{range .spec.template.spec.containers[*]}{.resources.requests.$kind}{\"\\n\"}{end}" \
+        | awk 'NF' | to_units "$kind" | awk '{s += $1} END {print s + 0}')
+
+    awk -v u="$used" -v r="$requested" -v p="$pods" \
+        'BEGIN {if (r > 0 && p > 0) printf "%.0f\n", u * 100 / (r * p)}'
+}
+
+get_cpu_usage() {
+    get_usage_percent "$1" "$2" cpu
+}
+
+get_memory_usage() {
+    get_usage_percent "$1" "$2" memory
 }
 
 # Function to get current replica count
@@ -136,6 +166,13 @@ monitor_and_scale() {
         local memory_usage=$(get_memory_usage "$namespace" "$deployment")
         local current_replicas=$(get_replica_count "$namespace" "$deployment")
         
+        # Never scale on missing data
+        if [ -z "$cpu_usage" ] || [ -z "$memory_usage" ]; then
+            print_warning "No usage data. Check metrics-server and the deployment's CPU and memory requests."
+            sleep "$CHECK_INTERVAL"
+            continue
+        fi
+
         # Log metrics
         log_metrics "$namespace" "$deployment" "$cpu_usage" "$memory_usage" "$current_replicas"
         
